@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OK影视 Hub</title>
+<style>
+:root{--bg:#0f1115;--card:#181b22;--line:#262a34;--txt:#e6e8ee;--dim:#8b93a7;--acc:#4f8cff;--ok:#37c98b;--warn:#ffb020;--bad:#ff6b7a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+.wrap{max-width:1200px;margin:0 auto;padding:18px 15px 90px}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:14px}
+h1{font-size:19px;margin:0}
+.pill{font-size:12px;color:var(--dim);background:#12151c;border:1px solid var(--line);border-radius:99px;padding:3px 10px}
+.pill b{color:var(--ok);font-weight:600}
+.grid{display:grid;grid-template-columns:1.3fr 1fr;gap:13px}
+@media(max-width:900px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:14px;margin-bottom:12px}
+.card h2{font-size:14.5px;margin:0 0 9px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.card h2 span{font-size:12px;color:var(--dim);font-weight:400}
+input,textarea,select{width:100%;background:#0c0e12;border:1px solid var(--line);color:var(--txt);border-radius:7px;padding:8px 10px;font:inherit}
+textarea{min-height:70px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+label{display:block;font-size:12px;color:var(--dim);margin:8px 0 4px}
+button{background:var(--acc);color:#fff;border:0;border-radius:7px;padding:8px 13px;font:inherit;cursor:pointer}
+button.ghost{background:#232838;color:var(--txt)}
+button.danger{background:#3a1d22;color:var(--bad)}
+button.sm{padding:4px 9px;font-size:12.5px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:9px}
+.item{border:1px solid var(--line);border-radius:9px;padding:10px;margin-bottom:8px;background:#141720}
+.item .hd{display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:6px}
+.item b{font-size:13px}
+.tag{font-size:11px;color:var(--dim);border:1px solid var(--line);border-radius:5px;padding:1px 6px}
+.tag.ok{color:var(--ok);border-color:#1d3a2e}
+.ep{font-family:ui-monospace,Consolas,monospace;background:#0c0e12;border:1px solid var(--line);border-radius:7px;padding:9px 11px;word-break:break-all;font-size:12.5px}
+.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--dim)}
+.list{max-height:250px;overflow:auto}
+.bk{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px dashed var(--line);font-size:12.5px}
+.bk:last-child{border:0}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1f2530;border:1px solid var(--line);padding:10px 18px;border-radius:9px;opacity:0;transition:.22s;pointer-events:none;z-index:9}
+.toast.show{opacity:1}
+.hint{font-size:12px;color:var(--dim);margin-top:7px}
+code{background:#0c0e12;padding:2px 6px;border-radius:4px;color:#8bc4ff;font-size:12px}
+.empty{color:var(--dim);font-size:12.5px;text-align:center;padding:12px 0}
+.tabs{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
+.tabs button{background:#12151c;border:1px solid var(--line);color:var(--dim)}
+.tabs button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+details{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px;background:#141720}
+summary{cursor:pointer;font-size:13px}
+.kv{display:grid;grid-template-columns:110px 1fr;gap:5px 9px;font-size:12.5px;margin-top:7px}
+.kv span{color:var(--dim)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>OK影视 Hub <span class="mono" style="font-size:11px;font-weight:400">C:\OKYS-Hub</span></h1>
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <span class="pill">版本 <b id="ver">-</b></span>
+    <span class="pill">点播 <b id="nSites">0</b></span>
+    <span class="pill">直播 <b id="nLives">0</b></span>
+    <span class="pill">解析 <b id="nParses">0</b></span>
+    <span class="pill">网盘 <b id="nPan">0</b></span>
+  </div>
+</header>
+
+<div class="card">
+  <h2>配置地址（局域网设备里填一次）</h2>
+  <div id="ips" class="ep">-</div>
+  <div class="hint">OK影视 / FongMi：设置 → 配置地址 → 填上面地址。局域网设备用 <code>192.168.1.100</code> 那一条；地址不变，源和 Cookie 改了重开即生效。</div>
+</div>
+
+<div class="grid">
+  <div>
+    <div class="card">
+      <h2>点播源 <span>sites.json</span></h2>
+      <div class="list" id="siteList"></div>
+      <div style="margin:9px 0 4px">
+        <button class="sm" onclick="addSite()">+ 添加源</button>
+        <button class="sm ghost" onclick="saveCfg('sites')">只存点播</button>
+        <button class="sm ghost" onclick="saveAll()">保存全部</button>
+      </div>
+      <div class="hint">type：0=XML 苹果CMS，1=JSON 接口，3=多仓/JS 源。key 用来给该源单独下发 Cookie。</div>
+    </div>
+
+    <div class="card">
+      <h2>直播 / IPTV <span>lives.json</span></h2>
+      <div class="list" id="liveList"></div>
+      <div style="margin:9px 0 4px">
+        <button class="sm" onclick="addLive()">+ 添加直播</button>
+        <button class="sm ghost" onclick="saveCfg('lives')">只存直播</button>
+        <button class="sm ghost" onclick="importLocalIptv()">接入本机 8090/8770</button>
+      </div>
+      <div class="hint">本机 IPTV 聚合在 <code>http://192.168.1.100:8090/result.m3u</code>；央视频 64 路在 <code>http://192.168.1.100:8770/all.m3u</code>。点「接入本机」把它们加到直播列表顶部。</div>
+    </div>
+
+    <div class="card">
+      <h2>解析 <span>parses.json</span></h2>
+      <div class="list" id="parseList"></div>
+      <div style="margin:9px 0 4px">
+        <button class="sm" onclick="addParse()">+ 添加解析</button>
+        <button class="sm ghost" onclick="saveCfg('parses')">只存解析</button>
+      </div>
+    </div>
+  </div>
+
+  <div>
+    <div class="card">
+      <h2>网盘 Cookie <span>pan.json</span></h2>
+      <div class="list" id="panList"></div>
+      <div class="hint" style="margin-top:6px">
+        <button class="sm ghost" onclick="runKeepalive()">立即检查 Cookie 状态</button>
+        <span id="kaSummary" class="mono" style="margin-left:6px"></span>
+      </div>
+      <label>新增 / 更新一条网盘 Cookie</label>
+      <div class="row">
+        <select id="panKey" style="width:100%">
+          <option value="quark">quark 夸克</option>
+          <option value="uc">uc UC</option>
+          <option value="baidu">baidu 百度</option>
+          <option value="pan115">pan115 115</option>
+          <option value="aliyun">aliyun 阿里</option>
+          <option value="189">189 天翼</option>
+          <option value="bili">bili B站</option>
+          <option value="pan1me">pan1me</option>
+          <option value="guanying">guanying 观影</option>
+          <option value="leijing">leijing 乐静</option>
+          <option value="hmxz">hmxz</option>
+          <option value="panta">panta</option>
+          <option value="__custom__">自定义…</option>
+        </select>
+        <input id="panCustom" placeholder="自定义 key（仅选自定义时）">
+      </div>
+      <label>Cookie 值</label>
+      <textarea id="panVal" style="min-height:56px" placeholder="ctoken=...; __uid=..."></textarea>
+      <div style="margin-top:8px"><button onclick="savePan()">保存到网盘 Cookie</button></div>
+      <div class="hint">列表只显示字段名与长度，不回显完整值。设备扫码回传后这里自动更新，版本号 +1，所有设备重拉即最新。</div>
+    </div>
+
+    <div class="card">
+      <h2>站点请求头 / Cookie <span>cookies.json</span></h2>
+      <label>全局（所有站点）</label>
+      <textarea id="gHead" placeholder="User-Agent=...&#10;Referer=..."></textarea>
+      <label>分站点（每行：站点key=Cookie=值; Referer=值）</label>
+      <textarea id="sHead" style="min-height:100px" placeholder="leijing=Cookie=__LEIJING__"></textarea>
+      <div class="hint">占位符 <code>__QUARK__</code>、<code>__UC__</code>、<code>__BAIDU__</code>、<code>__PAN115__</code> 等在下发时自动展开为网盘 Cookie 最新值。</div>
+      <div style="margin-top:9px"><button onclick="saveHead()">保存</button>
+        <button class="ghost" onclick="loadHead()">刷新</button></div>
+    </div>
+
+    <div class="card">
+      <h2>扫码回传 <span>设备 → 本机</span></h2>
+      <div class="ep" id="hookUrl">-</div>
+      <div class="hint" style="margin-top:7px">令牌：<code id="tok">••••</code> <button class="sm ghost" onclick="showTok()">显示</button></div>
+      <label>手动粘贴回传内容（JSON）</label>
+      <textarea id="hookBody" placeholder='{"type":"pan","pan":"quark","cookie":"ctoken=..."}'></textarea>
+      <div style="margin-top:8px"><button onclick="postHook()">回传</button>
+        <button class="ghost" onclick="fillExample()">填入示例</button></div>
+    </div>
+
+    <div class="card">
+      <h2>备份归档 <span>data/backups</span></h2>
+      <div class="list" id="bkList"></div>
+      <div style="margin-top:9px"><button class="ghost sm" onclick="refresh()">刷新</button>
+        <button class="ghost sm" onclick="uploadBackup()">上传本机备份（.bk.gz）</button></div>
+      <div class="hint">设备端自动备份会通过 POST /hook/backup 或 /hook/upload 的 backup 类型进到这里，默认每类保留最近 30 份。</div>
+    </div>
+  </div>
+</div>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+const T = new URLSearchParams(location.search).get('token') || '';
+const Q = () => encodeURIComponent(T || '');
+let S = {sites:[],lives:[],parses:[]};
+
+function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),1800);}
+function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function num(v){const n=Number(v);return isNaN(n)?v:n;}
+async function api(path,opt){const r=await fetch(path,opt);if(!r.ok){let t='';try{t=await r.text()}catch(e){}throw new Error('HTTP '+r.status+(t?' '+t.slice(0,120):''));}return r.json();}
+function tstr(sec){if(!sec)return '—';return new Date(sec*1000).toLocaleString('zh-CN',{hour12:false});}
+
+function renderIps(ips,port){
+  const box=document.getElementById('ips');
+  const real=(ips||[]).filter(ip=>!/^(198\.(18|19)\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip));
+  const others=(ips||[]).filter(ip=>!real.includes(ip));
+  let h='';
+  real.forEach((ip,i)=>{h+=`<div style="padding:3px 0"><b style="color:var(--ok)">${esc(ip)}</b> → <span style="color:#8bc4ff">http://${esc(ip)}:${port||location.port}/config.json</span>${i===0?' <span class="tag ok">局域网首选</span>':''}</div>`;});
+  if(others.length) h+=`<div class="mono" style="margin-top:4px;color:var(--dim)">其他网卡：${others.map(esc).join('、')}</div>`;
+  if(!h) h=`<span class="mono">http://${location.hostname}:${port||location.port}/config.json</span>`;
+  box.innerHTML=h;
+  const st=document.getElementById('hookUrl');
+  if(st) st.textContent=(real[0]?`http://${real[0]}`:`http://${location.hostname}`)+`:${port||location.port}/hook/upload?token=<令牌>`;
+}
+
+async function refresh(){
+  try{
+    const st=await api('/api/state?token='+Q());
+    document.getElementById('ver').textContent=st.state.version;
+    document.getElementById('nSites').textContent=st.sites;
+    document.getElementById('nLives').textContent=st.lives;
+    document.getElementById('nParses').textContent=st.parses;
+    document.getElementById('nPan').textContent=Object.keys(st.pan||{}).length;
+    renderIps(st.ips, st.port);
+    renderBackups(st.backups||[]);
+    renderPan(st.pan||{}, st.keepalive||{});
+    const cfg=await api('/config.json',{cache:'no-store'});
+    S.sites=cfg.sites||[]; S.lives=cfg.lives||[]; S.parses=cfg.parses||[];
+    renderSites(); renderLives(); renderParses();
+  }catch(e){ toast('读取失败：'+e.message); }
+}
+
+function renderSites(){
+  const box=document.getElementById('siteList');
+  if(!S.sites.length){box.innerHTML='<div class="empty">还没有点播源</div>';return;}
+  box.innerHTML=S.sites.map((s,i)=>{
+    const key=s.key||s.name||'';
+    return `<div class="item">
+      <div class="hd"><b>${esc(s.name||key||'未命名')}</b><span class="tag">${esc(key)}</span></div>
+      <div class="row">
+        <div><label>名称</label><input value="${esc(s.name||'')}" oninput="S.sites[${i}].name=this.value"></div>
+        <div><label>key</label><input value="${esc(key)}" oninput="S.sites[${i}].key=this.value"></div>
+      </div>
+      <label>api</label><input value="${esc(s.api||'')}" oninput="S.sites[${i}].api=this.value">
+      <div class="row3">
+        <div><label>type</label><input value="${esc(s.type==null?1:s.type)}" oninput="S.sites[${i}].type=num(this.value)"></div>
+        <div><label>搜索</label><input value="${esc(s.searchable==null?1:s.searchable)}" oninput="S.sites[${i}].searchable=num(this.value)"></div>
+        <div><label>筛选</label><input value="${esc(s.filterable==null?1:s.filterable)}" oninput="S.sites[${i}].filterable=num(this.value)"></div>
+      </div>
+      <div style="margin-top:8px"><button class="sm danger" onclick="delSite(${i})">删除</button></div>
+    </div>`;
+  }).join('');
+}
+function renderLives(){
+  const box=document.getElementById('liveList');
+  if(!S.lives.length){box.innerHTML='<div class="empty">还没有直播源</div>';return;}
+  box.innerHTML=S.lives.map((s,i)=>`<div class="item">
+    <div class="row">
+      <div><label>名称</label><input value="${esc(s.name||'')}" oninput="S.lives[${i}].name=this.value"></div>
+      <div><label>url</label><input value="${esc(s.url||'')}" oninput="S.lives[${i}].url=this.value"></div>
+    </div>
+    <div style="margin-top:8px"><button class="sm danger" onclick="delLive(${i})">删除</button></div></div>`).join('');
+}
+function renderParses(){
+  const box=document.getElementById('parseList');
+  if(!S.parses.length){box.innerHTML='<div class="empty">还没有解析</div>';return;}
+  box.innerHTML=S.parses.map((s,i)=>`<div class="item">
+    <div class="row">
+      <div><label>名称</label><input value="${esc(s.name||'')}" oninput="S.parses[${i}].name=this.value"></div>
+      <div><label>type</label><input value="${esc(s.type==null?0:s.type)}" oninput="S.parses[${i}].type=num(this.value)"></div>
+    </div>
+    <label>url</label><input value="${esc(s.url||'')}" oninput="S.parses[${i}].url=this.value">
+    <div style="margin-top:8px"><button class="sm danger" onclick="delParse(${i})">删除</button></div></div>`).join('');
+}
+function renderPan(pan, keep){
+  const box=document.getElementById('panList');
+  const ka = keep || {};
+  const ks=Object.keys(pan||{});
+  if(!ks.length){box.innerHTML='<div class="empty">还没有网盘 Cookie</div>';return;}
+  box.innerHTML=ks.map(k=>{
+    const st = ka[k] || {};
+    let badge = '<span class="tag">未检查</span>';
+    if(st.ok===true) badge='<span class="tag ok">可用</span>';
+    else if(st.ok===false) badge='<span class="tag" style="color:var(--bad);border-color:#4a2228">失效</span>';
+    else if(st.ok===null) badge='<span class="tag">无法判定</span>';
+    const when = st.checked ? new Date(st.checked*1000).toLocaleString('zh-CN',{hour12:false}) : '';
+    return `<div class="bk">
+      <span><span class="tag">${esc(k)}</span> ${badge}</span>
+      <span class="mono">${pan[k].len} 字符${when?' · '+when:''}</span>
+    </div>`;
+  }).join('');
+}
+async function runKeepalive(){
+  const box=document.getElementById('kaSummary');
+  box.textContent='检查中…';
+  try{
+    const d=await api('/api/keepalive?token='+Q()+'&run=1');
+    const r=d.result||{};
+    let ok=0,bad=0,unk=0;
+    for(const k in r){ if(r[k].ok===true)ok++; else if(r[k].ok===false)bad++; else unk++; }
+    box.textContent=`可用 ${ok} / 失效 ${bad} / 无法判定 ${unk}`;
+    const st=await api('/api/state?token='+Q());
+    renderPan(st.pan||{}, r);
+  }catch(e){ box.textContent='检查失败：'+e.message; }
+}
+function renderBackups(list){
+  const box=document.getElementById('bkList');
+  if(!list.length){box.innerHTML='<div class="empty">还没有备份</div>';return;}
+  box.innerHTML=list.slice().reverse().slice(0,14).map(b=>`<div class="bk">
+    <span class="mono">${esc(b.name)}</span>
+    <span class="mono">${(b.bytes/1024).toFixed(0)} KB · ${tstr(b.mtime)} · <a style="color:var(--acc)" href="/api/backup?name=${encodeURIComponent(b.name)}&token=${Q()}">下载</a></span>
+  </div>`).join('');
+}
+
+function addSite(){S.sites.push({key:'',name:'',type:1,api:'',searchable:1,quickSearch:1,filterable:1});renderSites();}
+function delSite(i){S.sites.splice(i,1);renderSites();}
+function addLive(){S.lives.push({name:'',url:''});renderLives();}
+function delLive(i){S.lives.splice(i,1);renderLives();}
+function addParse(){S.parses.push({name:'',type:0,url:''});renderParses();}
+function delParse(i){S.parses.splice(i,1);renderParses();}
+
+async function saveCfg(which){
+  try{
+    const body={}; body[which]=S[which];
+    const r=await api('/api/config?token='+Q(),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    toast('已保存 v'+r.version); refresh();
+  }catch(e){ toast('保存失败：'+e.message); }
+}
+async function saveAll(){
+  try{
+    const r=await api('/api/config?token='+Q(),{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({sites:S.sites,lives:S.lives,parses:S.parses})});
+    toast('已保存 v'+r.version); refresh();
+  }catch(e){ toast('保存失败：'+e.message); }
+}
+function importLocalIptv(){
+  const host=location.hostname;
+  const add=[
+    {name:'本机直播聚合 (8090)',url:`http://${host}:8090/result.m3u`},
+    {name:'央视频 64 路 (8770)',url:`http://${host}:8770/all.m3u`},
+  ];
+  let n=0;
+  for(const a of add){ if(!S.lives.some(x=>x.url===a.url)){ S.lives.unshift(a); n++; } }
+  renderLives();
+  toast(n?`已加入 ${n} 条，记得点「只存直播」或「保存全部」`:'已经在列表里了');
+}
+
+async function savePan(){
+  const sel=document.getElementById('panKey').value;
+  const key=sel==='__custom__'?document.getElementById('panCustom').value.trim():sel;
+  const val=document.getElementById('panVal').value.trim();
+  if(!key||!val) return toast('填 key 和 Cookie 值');
+  try{
+    const r=await api('/api/pan?token='+Q(),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pan:key,cookie:val})});
+    document.getElementById('panVal').value='';
+    toast('已保存 '+key+' v'+r.version); refresh();
+  }catch(e){ toast('保存失败：'+e.message); }
+}
+
+async function loadHead(){
+  try{
+    const d=await api('/api/cookies?token='+Q());
+    document.getElementById('gHead').value=Object.entries(d.global||{}).map(([k,v])=>k+'='+v).join('\n');
+    document.getElementById('sHead').value=Object.entries(d.sites||{})
+      .map(([k,v])=>k+'='+Object.entries(v).map(([a,b])=>a+'='+b).join('; ')).join('\n');
+  }catch(e){ toast('读取 Cookie 失败'); }
+}
+async function saveHead(){
+  const g={},s={};
+  for(const line of document.getElementById('gHead').value.split('\n')){
+    const i=line.indexOf('='); if(i>0) g[line.slice(0,i).trim()]=line.slice(i+1).trim();
+  }
+  for(const line of document.getElementById('sHead').value.split('\n')){
+    const i=line.indexOf('='); if(i<=0) continue;
+    const k=line.slice(0,i).trim(), rest=line.slice(i+1), o={};
+    if(rest.includes('=')){
+      for(const part of rest.split(';')){const j=part.indexOf('='); if(j>0) o[part.slice(0,j).trim()]=part.slice(j+1).trim();}
+    }else{ o.Cookie=rest.trim(); }
+    s[k]=o;
+  }
+  try{
+    const r=await api('/api/cookies?token='+Q(),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({global:g,sites:s})});
+    toast('已保存 v'+r.version); refresh();
+  }catch(e){ toast('保存失败：'+e.message); }
+}
+
+function fillExample(){
+  document.getElementById('hookBody').value='{"type":"pan","pan":"quark","cookie":"ctoken=example; __uid=example"}';
+}
+async function postHook(){
+  const body=document.getElementById('hookBody').value.trim();
+  if(!body) return toast('先填 JSON');
+  try{ JSON.parse(body); }catch(e){ return toast('不是合法 JSON'); }
+  try{
+    const r=await api('/hook/upload?token='+Q()+'&device=admin-web',{method:'POST',headers:{'Content-Type':'application/json'},body});
+    toast(r.changed.length?'已接收：'+r.changed.join(', '):'没有可识别字段');
+    refresh();
+  }catch(e){ toast('回传失败：'+e.message); }
+}
+
+async function showTok(){
+  try{ const d=await api('/api/token?token='+Q()); document.getElementById('tok').textContent=d.token; }
+  catch(e){ toast('地址栏要带 token 才能显示'); }
+}
+
+async function uploadBackup(){
+  const inp=document.createElement('input'); inp.type='file'; inp.accept='.gz,.json';
+  inp.onchange=async()=>{
+    const f=inp.files[0]; if(!f) return;
+    try{
+      const buf=await f.arrayBuffer();
+      const r=await fetch('/hook/backup?token='+Q()+'&kind=admin-upload&device=admin-web',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:buf});
+      const j=await r.json(); if(!r.ok) throw new Error(j.error||r.status);
+      toast('已归档 '+j.name); refresh();
+    }catch(e){ toast('上传失败：'+e.message); }
+  };
+  inp.click();
+}
+
+refresh(); loadHead();
+setInterval(refresh, 30000);
+</script>
+</body>
+</html>

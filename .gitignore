@@ -1,0 +1,32 @@
+# 运行时数据与本地配置，不要提交
+data/
+webdav/
+inbox/
+logs/
+backups/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 令牌与凭据
+token.txt
+*.token
+cookie*.json
+pan.json
+keepalive.json
+devsync.json
+
+# 系统
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
