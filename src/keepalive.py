@@ -46,6 +46,23 @@ SESSION_COOKIE = {
 }
 DEAD = {401, 403}
 
+# ---------------------------------------------------------------------------
+# 关于“Cookie 是否有效”的判定（社区结论）
+# ---------------------------------------------------------------------------
+# UC / 夸克的业务接口实际需要一次「换票」得到的会话令牌（st / stoken），
+# 这个值**不在 Cookie 里**，所以仅凭 Cookie 直连 API 无法证明登录失效。
+#   - https://github.com/fancydirty/mediary-scout/pull/332
+#     （扫码 → st → drive.uc.cn/account/info?st= → 才拿到完整 Cookie）
+#   - https://github.com/huaotem-bot/GeZi-downloader/blob/main/docs/MULTI-PAN.md
+#     （UC 业务接口在 pc-api.uc.cn，且需要 stoken / CSRF）
+#
+# 因此本脚本采用三级判定，**只在证据充分时才说“失效”**：
+#   1. 结构检查：字段缺失 / 值为空 / 值为 deleted        → 明确失效
+#   2. 明确失效信号：响应体内含未登录标识                  → 明确失效
+#   3. 仅有 401/403 或换票失败                             → 记为“无法验证”
+# 真正的权威判据是设备端能否列出文件，本脚本不越权下结论。
+UNVERIFIABLE_MARK = "无法验证（需设备端确认）"
+
 
 def _strip_cookies(cookie, names):
     """去掉指定名字的 Cookie 字段，保留其余。"""
@@ -177,7 +194,61 @@ def probe(pan, cookie):
             merged = _apply_setcookie(cookie, fresh2) if fresh2 else None
             return True, "HTTP %d（会话已续期）" % code2, merged
 
+    # ③ 走到这里只说明「PC 直连 API 没通过」，并不等于登录失效。
+    #    UC / 夸克的业务接口需要 st/stoken（不在 Cookie 里），
+    #    所以降级为“无法验证”，把最终判断权交给设备端。
+    if code in DEAD:
+        return None, "%s（HTTP %s，Cookie 直连不通）" % (UNVERIFIABLE_MARK, code), None
     return False, "HTTP %s（Cookie 失效，需要重新扫码）" % code, None
+
+
+# 结构完整性检查：社区唯一可靠的“离线”失效判据
+#   - 关键字段为空（如天翼 189 的 SSON= 空值 = 没登录）
+#   - 值为 "deleted"（网站主动清除）
+#   - Cookie 过短（几乎不可能承载完整会话）
+REQUIRED_FIELDS = {
+    "189":    ["SSON", "LT"],
+    "quark":  ["__pus", "__uid"],
+    "uc":     ["ctoken", "__uid", "__pus"],
+    "baidu":  ["BDUSS", "STOKEN"],
+    "pan115": ["UID", "SEID"],
+    "bili":   ["SESSDATA", "bili_jct"],
+}
+
+
+def _parse_cookie_map(cookie):
+    out = {}
+    for part in cookie.split(";"):
+        part = part.strip()
+        if "=" in part:
+            k, v = part.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def check_structure(pan, cookie):
+    """返回 (状态, 说明)。
+
+    状态: True=结构完好  False=明确损坏  None=无判据
+    """
+    cmap = _parse_cookie_map(cookie)
+
+    # 全为 deleted
+    if cmap and all(v.lower() == "deleted" for v in cmap.values()):
+        return False, "Cookie 已被网站清除（全部 deleted）"
+
+    # 关键字段检查
+    need = REQUIRED_FIELDS.get(pan) or []
+    empty = [k for k in need if k in cmap and cmap[k] == ""]
+    missing = [k for k in need if k not in cmap]
+    if empty:
+        return False, "关键字段为空：%s（需要重新登录）" % ",".join(empty)
+    if missing and len(missing) == len(need):
+        return False, "关键字段全部缺失：%s" % ",".join(missing)
+
+    if len(cookie.strip()) < 30:
+        return False, "Cookie 过短（%d 字符），无法承载会话" % len(cookie.strip())
+    return None, ""
 
 
 def tick():
@@ -190,10 +261,21 @@ def tick():
         if not v:
             continue
         ok, note, newcookie = probe(k, v)
+
+        # 结构检查优先级最高：字段空/deleted 是硬证据
+        s_ok, s_note = check_structure(k, v)
+        if s_ok is False:
+            ok, note = False, s_note
+        elif s_ok is None and ok is None:
+            note = note or UNVERIFIABLE_MARK
+
         if newcookie and newcookie != v and len(newcookie) >= len(v) * 0.8:
             pan[k] = newcookie
             renewed.append(k)
             note += "，已续期"
+            # 结构明确损坏的，续期也不翻案（空字段不会被一次响应修好）
+            if s_ok is not False:
+                ok = True
         p0 = prev.get(k) or {}
         out[k] = {
             "ok": ok,
@@ -201,7 +283,7 @@ def tick():
             "checked": now,
             "len": len(pan[k]),
             "since_ok": p0.get("since_ok") or (now if ok else 0),
-            "fails": 0 if ok else int(p0.get("fails", 0)) + 1,
+            "fails": 0 if ok is not False else int(p0.get("fails", 0)) + 1,
         }
     if renewed:
         save(pan, "pan.json")
@@ -215,8 +297,11 @@ def tick():
     save(out)
     bad = [k for k, v in out.items() if v["ok"] is False]
     good = [k for k, v in out.items() if v["ok"] is True]
-    log("检查完成：可用 %d（%s），失效 %d（%s）%s" % (
-        len(good), ",".join(good) or "-", len(bad), ",".join(bad) or "-",
+    unk = [k for k, v in out.items() if v["ok"] is None]
+    log("检查完成：可用 %d（%s），失效 %d（%s），无法验证 %d（%s）%s" % (
+        len(good), ",".join(good) or "-",
+        len(bad), ",".join(bad) or "-",
+        len(unk), ",".join(unk) or "-",
         ("，已续期：" + ",".join(renewed)) if renewed else ""))
     return out, bad
 

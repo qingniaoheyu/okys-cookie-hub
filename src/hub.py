@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-OK影视 Hub（<hub_dir>）—— 局域网唯一配置中心
+OK影视 Hub（C:\\OKYS-Hub）—— 局域网唯一配置中心
 
 一份目录、一台 PC，所有设备（TV / 手机 / PC）都从这里拉：
   ├─ data/sites.json    点播源（含 header 注入）
@@ -47,6 +47,7 @@ import socket
 import sys
 import time
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -65,7 +66,7 @@ for _a in ALLOW:
         pass
 
 MAX_BODY = 64 * 1024 * 1024
-UA_DEFAULT = ("Mozilla/5.0 (Linux; Android 9; SMART-TV; wv) "
+UA_DEFAULT = ("Mozilla/5.0 (Linux; Android 9; MiTV-MFTP0 Build/PQ3A.190705.001; wv) "
               "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/91.0.4472.114 Safari/537.36")
 # 局域网真实网卡优先：虚拟 TUN / Tailscale / WSL 网段只作兜底
 VIRTUAL_HINTS = ("mihomo", "meta", "tailscale", "wsl", "vethernet", "loopback", "hyper-v", "vmware", "virtual")
@@ -215,6 +216,150 @@ def build_headers(key):
                 continue
             hdr[k] = resolve(str(v))
     return hdr
+
+
+BILI_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+           "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+
+
+def _bili_cookie():
+    """取 B站 Cookie（data/pan.json 的 bili 字段）。"""
+    return (pan_cookies() or {}).get("bili") or ""
+
+
+def bili_play_url(bvid, cid, qn=16):
+    """把 B站 视频解析成 OK影视 可直接播放的 MP4 直链。
+
+    关键：用 platform=html5，它返回的 durl MP4 **不校验 Referer**，
+    FongMi/OK影视 的 ExoPlayer 和 IJK 都能直接拉流。
+    而 platform=pc 返回的是 DASH 分片，CDN 强制校验 Referer，会 403。
+    """
+    bvid = (bvid or "").strip()
+    cid = str(cid or "").strip()
+    if not bvid or not cid:
+        return {"ok": False, "error": "缺少 bvid 或 cid"}
+
+    ck = _bili_cookie()
+    if not ck:
+        return {"ok": False, "error": "PC 上没有 B站 Cookie"}
+
+    api = ("https://api.bilibili.com/x/player/playurl?bvid=%s&cid=%s&qn=%s"
+           "&fnval=1&platform=html5&otype=json&fourk=1"
+           % (urllib.parse.quote(bvid), urllib.parse.quote(cid), int(qn)))
+    req = urllib.request.Request(api)
+    req.add_header("Cookie", ck)
+    req.add_header("User-Agent", BILI_UA)
+    req.add_header("Referer", "https://www.bilibili.com/")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            raw = r.read()
+    except Exception as e:
+        return {"ok": False, "error": "请求 B站 失败: %s" % e}
+
+    try:
+        j = json.loads(raw.decode("utf-8", "ignore"))
+    except Exception:
+        return {"ok": False, "error": "B站 返回非 JSON"}
+
+    if j.get("code") != 0:
+        return {"ok": False, "error": "B站 code=%s %s"
+                % (j.get("code"), j.get("message") or "")}
+
+    d = j.get("data") or {}
+    durl = d.get("durl") or []
+    if durl:
+        # MP4 模式：可直接播放
+        url = durl[0].get("url") or ""
+        return {"ok": True, "type": "mp4", "url": url,
+                "quality": d.get("quality"), "format": d.get("format"),
+                "size": durl[0].get("size"), "backup": durl[0].get("backup_url") or []}
+
+    # 兜底：DASH（本接口用不到，但列出便于排查）
+    dash = d.get("dash") or {}
+    vids = dash.get("video") or []
+    if vids:
+        return {"ok": True, "type": "dash",
+                "tracks": [{"id": v.get("id"), "codecid": v.get("codecid"),
+                            "url": v.get("baseUrl"),
+                            "w": v.get("width"), "h": v.get("height")} for v in vids]}
+
+    return {"ok": False, "error": "B站 没有返回播放地址"}
+
+
+def _bili_http(path_url, hdrs=None, timeout=20):
+    req = urllib.request.Request(path_url)
+    req.add_header("Cookie", _bili_cookie())
+    req.add_header("User-Agent", BILI_UA)
+    req.add_header("Referer", "https://www.bilibili.com/")
+    for k, v in (hdrs or {}).items():
+        req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8", "ignore"))
+    except Exception:
+        return {}
+
+
+def bili_category(key):
+    """按分类返回 B站 视频列表（走 wbi 搜索，映射成 TVBox category）。"""
+    page = 1
+    kw = key or "儿歌"
+    api = ("https://api.bilibili.com/x/web-interface/wbi/search/type"
+           "?search_type=video&keyword=%s&page=%d&page_size=30"
+           % (urllib.parse.quote(kw), page))
+    j = _bili_http(api)
+    if j.get("code") != 0:
+        # wbi 签名失败时退回普通搜索
+        api = ("https://api.bilibili.com/x/web-interface/search/type"
+               "?search_type=video&keyword=%s&page=%d"
+               % (urllib.parse.quote(kw), page))
+        j = _bili_http(api)
+
+    items = []
+    for r in (((j.get("data") or {}).get("result")) or []):
+        bvid = r.get("bvid")
+        if not bvid:
+            continue
+        title = re.sub(r"<[^>]+>", "", str(r.get("title") or ""))
+        items.append({
+            "vod_id": bvid,
+            "vod_name": title,
+            "vod_pic": "https:" + str(r.get("pic") or "") if str(r.get("pic") or "").startswith("//") else str(r.get("pic") or ""),
+            "vod_remarks": str(r.get("duration") or ""),
+        })
+    return items
+
+
+def bili_detail(bvid, host=None):
+    """取视频详情 + 分集（cid）列表。播放地址指向 Hub 的 /bili/go 跳转接口。"""
+    api = "https://api.bilibili.com/x/web-interface/view?bvid=%s" % urllib.parse.quote(bvid)
+    j = _bili_http(api)
+    if j.get("code") != 0:
+        return None
+    d = j.get("data") or {}
+    pages = d.get("pages") or []
+    host = host or (_lan_ips()[0] if _lan_ips() else "127.0.0.1")
+    base = "http://%s/bili/go" % host
+    play_from = "B站"
+    if len(pages) > 1:
+        parts = []
+        for p in pages:
+            cid = p.get("cid")
+            name = str(p.get("part") or ("P%s" % p.get("page")))
+            parts.append("%s$%s?bvid=%s&cid=%s" % (name, base, bvid, cid))
+        play_url = "#".join(parts)
+    else:
+        cid = (pages[0].get("cid") if pages else d.get("cid"))
+        play_url = "正片$%s?bvid=%s&cid=%s" % (base, bvid, cid)
+    return {
+        "vod_id": bvid,
+        "vod_name": str(d.get("title") or bvid),
+        "vod_pic": str(d.get("pic") or ""),
+        "vod_remarks": "B站",
+        "vod_content": str(d.get("desc") or ""),
+        "vod_play_from": play_from,
+        "vod_play_url": play_url,
+    }
 
 
 def build_config():
@@ -686,6 +831,59 @@ class H(BaseHTTPRequestHandler):
                                                     "X-Hub-Digest": config_digest()[:16]})
             if path == "/api/head":
                 return self._json(build_headers(self._arg("site")))
+            if path == "/bili/play":
+                res = bili_play_url(self._arg("bvid", ""), self._arg("cid", ""),
+                                    self._arg("qn", "16") or "16")
+                return self._json(res)
+            if path == "/bili/go":
+                r2 = bili_play_url(self._arg("bvid", ""), self._arg("cid", ""),
+                                   self._arg("qn", "80") or "80")
+                if r2.get("ok") and r2.get("url"):
+                    return self._send(302, b"", "text/plain",
+                                      extra={"Location": r2["url"]})
+                return self._json(r2, 502)
+            # ---- TVBox 标准接口（给 OK影视 当原生源用）----
+            if path in ("/bili/api", "/bili/api/"):
+                act = self._arg("ac", "")
+                wd = self._arg("wd", "")
+                ids = self._arg("ids", "")
+                # 搜索：FongMi 搜索发出 ?wd=xxx&quick=false（没有 ac=detail）
+                if wd or self._arg("t", "") == "search":
+                    lst = bili_category(wd or self._arg("t", ""))
+                    for x in lst:
+                        x.setdefault("vod_play_from", "B站")
+                        x.setdefault("vod_play_url", "")
+                    return self._json({"list": lst, "page": 1, "pagecount": 1,
+                                       "limit": len(lst), "total": len(lst)})
+                # 分类列表
+                if act == "list" or (not act and not ids and not self._arg("t", "")):
+                    return self._json({
+                        "class": [{"type_id": "儿歌", "type_name": "儿歌"},
+                                  {"type_id": "宝宝巴士", "type_name": "宝宝巴士"},
+                                  {"type_id": "贝瓦儿歌", "type_name": "贝瓦儿歌"},
+                                  {"type_id": "儿童故事", "type_name": "儿童故事"},
+                                  {"type_id": "英语启蒙", "type_name": "英语启蒙"},
+                                  {"type_id": "小学课堂", "type_name": "小学课堂"}],
+                        "filters": {},
+                    })
+                # 详情：ac=detail&ids=... 或 t=detail&ids=...
+                if act == "detail" or self._arg("t", "") == "detail" or ids:
+                    hreq = self.headers.get("Host") or ""
+                    lst = []
+                    for i in (ids or "").split(","):
+                        if i.strip():
+                            dv = bili_detail(i.strip(), hreq or None)
+                            if dv:
+                                lst.append(dv)
+                    return self._json({"list": lst, "page": 1, "pagecount": 1,
+                                       "limit": len(lst), "total": len(lst)})
+                # 分类翻页
+                lst = bili_category(self._arg("t", "") or "儿歌")
+                for x in lst:
+                    x.setdefault("vod_play_from", "B站")
+                    x.setdefault("vod_play_url", "")
+                return self._json({"list": lst, "page": 1, "pagecount": 1,
+                                   "limit": len(lst), "total": len(lst)})
             if path == "/api/version":
                 s = state()
                 try:
@@ -990,7 +1188,7 @@ def _lan_ips():
     except Exception:
         pass
     # 再用外网路由探测一次（拿到的通常是默认出口网卡，但可能被 TUN 劫持）
-    for probe in (("223.5.5.5", 80), ("114.114.114.114", 53), ("192.168.1.1", 80)):
+    for probe in (("223.5.5.5", 80), ("114.114.114.114", 53), ("192.168.31.1", 80)):
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.settimeout(0.3)

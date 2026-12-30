@@ -26,7 +26,7 @@ OK影视 / FongMi 系 App 内置一个 HTTP 文件管理器，默认端口 9978�
 ----
     python devsync.py scan                # 扫描局域网可用设备
     python devsync.py pull                # 从所有设备拉 Cookie
-    python devsync.py pull --host 192.168.1.50
+    python devsync.py pull --host 192.168.31.149
     python devsync.py push                # 把所有 Cookie 推给设备
     python devsync.py push quark          # 只推夸克
     python devsync.py watch               # 常驻：定时 pull + 保活后 push
@@ -44,7 +44,7 @@ import urllib.request
 import uuid
 
 HUB = "http://127.0.0.1:7112"
-DATA = r"OKYS_HUB_DIR\data"
+DATA = r"C:\OKYS-Hub\data"
 TOKEN_FILE = os.path.join(DATA, "token.txt")
 STATE_FILE = os.path.join(DATA, "devsync.json")
 PORT = 9978
@@ -59,6 +59,26 @@ PACKAGES = [
 
 PREFS_DIR = "/data/data/%s/shared_prefs"
 PREFS_FILE = "NewWexFnw_preferences.xml"
+
+# 9978 文件管理器的根是 /sdcard，所以 /sdcard/TV 在 9978 里写作 "/TV"。
+# 这些 txt 是 OK影视 的 Wex 插件实际读取的 Cookie 位置（devsync 早期只同步了
+# shared_prefs，导致 App 一直用旧 Cookie，报「还没有配置夸克 Cookie」）。
+SDCARD_DIR = "/TV"
+SDCARD_FILE_MAP = {          # Hub 网盘 key → /sdcard/TV/ 下的文件名
+    "quark": "quark_cookie.txt",
+    "bili": "bili_cookie.txt",
+    "baidu": "baidu_cookie.txt",
+    "uc": "uc_cookie.txt",
+    "pan115": "115_cookie.txt",
+    "189": "189_cookie.txt",
+    "pan1me": "pan1me_cookie.txt",
+}
+
+# 结论（对照 jo32/tvbox-silicon #205 与实测）：
+#   Wex 的真正权威位置 = shared_prefs/NewWexFnw_preferences.xml 的 Wex_<pan>_cookie
+#   （Wex 配置中心扫码后只写这里 + /sdcard/TV/<pan>_cookie.txt 两个地方）
+#   .pg 是历史遗留，Wex 不读它，同步它反而可能把 cookie 格式改歪 → 不再写 .pg。
+SDCARD_PG_MAP = {}
 
 # prefs 键名 → Hub 里的网盘 key
 KEY_MAP = {
@@ -210,7 +230,7 @@ def hub_set(pan, cookie):
 
 
 # ---------------------------------------------------------------- 命令实现
-def scan_hosts(subnet="192.168.1."):
+def scan_hosts(subnet="192.168.31."):
     """并发探测 9978 端口。"""
     import concurrent.futures
     found = []
@@ -290,9 +310,12 @@ def cmd_pull(only_host=None):
 def cmd_push(only_pan=None, force=False):
     """把 Hub 的 Cookie 推到设备。
 
-    安全规则（默认）：
-      1. 只推**验证过有效**的 Cookie（force 可跳过）
-      2. 设备上已有更长的同类 Cookie 时，不覆盖
+    PC 是唯一事实源：**不做「是否有效」过滤**，因为
+      · UC / 夸克的业务接口需要 st（不在 Cookie 里），PC 端判不了有效性（README 坑 3）
+      · 有效性由设备端自己判断，PC 只负责把最新配置送过去
+
+    只保留一条保护：不覆盖设备上明显更完整的同网盘 Cookie，
+    避免把刚扫码得到的完整值用旧的短值覆盖掉。
     """
     hosts = [h for h, _ in scan_hosts()]
     if not hosts:
@@ -300,7 +323,6 @@ def cmd_push(only_pan=None, force=False):
         return 0
 
     pan = hub_pan()
-    ka = _valid_map()
     total = 0
     for host in hosts:
         pkg, path = find_prefs_path(host)
@@ -322,28 +344,80 @@ def cmd_push(only_pan=None, force=False):
                 continue
             if inv.get(k) == v:
                 continue
-            # 规则 1：只推有效的
-            if not force and ka.get(k) is not True:
-                skipped.append("%s(未验证/失效)" % k)
-                continue
-            # 规则 2：不覆盖更长的
+            # 唯一保护：设备上的值明显更完整时不覆盖
             cur = inv.get(k) or ""
-            if cur and len(cur) > len(v) * 1.05:
+            if not force and cur and len(cur) > len(v) * 1.15:
                 skipped.append("%s(设备值更长)" % k)
                 continue
             updates[k] = v
         if skipped:
             print("[%s] 跳过: %s" % (host, ", ".join(skipped)))
-        if not updates:
-            print("[%s] 无需更新" % host)
-            continue
-        new_text = rebuild_prefs(text, updates)
-        ok = upload_file(host, os.path.dirname(path), os.path.basename(path), new_text.encode("utf-8"))
-        print("[%s] %s 写入 %s" % (host, "✓" if ok else "✗", ", ".join(updates)))
-        if ok:
-            total += 1
-    print("\n已推送 %d 台设备" % total)
+        if updates:
+            new_text = rebuild_prefs(text, updates)
+            ok = upload_file(host, os.path.dirname(path), os.path.basename(path), new_text.encode("utf-8"))
+            print("[%s] %s 写入 %s" % (host, "✓" if ok else "✗", ", ".join(updates)))
+            if ok:
+                total += 1
+        else:
+            print("[%s] prefs 无需更新" % host)
+
+        # 同步 /sdcard/TV/*_cookie.txt —— App 的 Wex 插件实际读的是这些文件
+        # 注意：即使 prefs 没变也要检查，两个位置必须各自校验
+        n = push_sdcard_cookies(host, pan, only_pan)
+        if n:
+            total += n
+    print("\n已推送 %d 台设备 / %d 个文件" % (len(hosts), total))
     return total
+
+
+def push_sdcard_cookies(host, pan, only_pan=None):
+    """把 Hub 的 Cookie 写到设备的 /sdcard/TV/*_cookie.txt 和 /sdcard/TV/.*_user.pg。
+
+    OK影视 的 Wex 插件读取这些 txt 和 .pg（不是 shared_prefs），历史一直没同步，
+    导致设备一直用旧 Cookie 报「还没有配置夸克 Cookie」。
+    注意：9978 的 /upload 的 path 是相对 /sdcard 的，所以目录写 /TV。
+    返回成功写入的文件数。
+    """
+    n = 0
+    for key, fn in SDCARD_FILE_MAP.items():
+        if only_pan and key != only_pan:
+            continue
+        val = str((pan or {}).get(key) or "")
+        if not val:
+            continue
+        # 读一下设备上现有值，相同就不重复写
+        cur = read_file(host, SDCARD_DIR + "/" + fn)
+        if cur is not None and cur.decode("utf-8", "ignore").strip() == val:
+            continue
+        if upload_file(host, SDCARD_DIR, fn, val.encode("utf-8")):
+            print("[%s] ✓ /sdcard/TV/%s" % (host, fn))
+            n += 1
+
+    # .pg：默认不写（SDCARD_PG_MAP 为空）。它们是历史遗留，Wex 不读；
+    # 写了反而可能把 __pus 格式的 cookie 用 ctoken 格式覆盖，导致 App 报「还没有配置 Cookie」。
+    for key, fn in SDCARD_PG_MAP.items():
+        if only_pan and key != only_pan:
+            continue
+        val = str((pan or {}).get(key) or "")
+        if not val:
+            continue
+        raw = read_file(host, SDCARD_DIR + "/" + fn)
+        data = {}
+        if raw:
+            try:
+                data = json.loads(raw.decode("utf-8", "ignore"))
+            except Exception:
+                data = {}
+        if data.get("cookie") == val:
+            continue
+        data["cookie"] = val
+        data["last_refresh_time"] = 0
+        data.pop("cookie_time", None)     # 旧的过期时间，清掉让 App 重新校验
+        new = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if upload_file(host, SDCARD_DIR, fn, new):
+            print("[%s] ✓ /sdcard/TV/%s (cookie %d 字符)" % (host, fn, len(val)))
+            n += 1
+    return n
 
 
 def _valid_map():
@@ -356,18 +430,65 @@ def _valid_map():
         return {}
 
 
-def cmd_watch(interval=300):
-    print("常驻同步已启动（间隔 %d 秒，Ctrl+C 退出）" % interval)
+def cmd_watch(interval=15, once=False):
+    """常驻监听：设备一上线就同步（不需要 adb）。
+
+    PC 是唯一事实源：
+      · 设备上出现新 Cookie（刚扫码）→ 立刻 pull 回 PC
+      · PC 上的 Cookie 比设备新           → 立刻 push 过去
+
+    默认 15 秒探测一次 9978 端口，设备一出现就处理，
+    处理完进入 quiet 状态，只在内容变化时才真正写盘。
+    """
+    print("设备同步已启动（每 %s 秒探测一次，Ctrl+C 退出）" % interval)
+    online = {}         # host -> 最后一次成功同步的时间
+    last_sig = {}       # host -> 上次同步后的内容指纹
     while True:
         try:
-            t = time.strftime("%H:%M:%S")
-            print("\n=== %s 拉取" % t)
-            cmd_pull()
-            print("=== %s 推送" % t)
-            cmd_push()
+            hosts = [h for h, _ in scan_hosts()]
+            if hosts:
+                t = time.strftime("%H:%M:%S")
+                new_hosts = [h for h in hosts if h not in online]
+                if new_hosts:
+                    print("\n[%s] 发现上线设备: %s" % (t, ", ".join(new_hosts)))
+
+                # 计算内容指纹，避免无变化的重复写盘
+                sig_now = {}
+                for h in hosts:
+                    pkg, path = find_prefs_path(h)
+                    if not path:
+                        continue
+                    raw = read_file(h, path)
+                    if raw:
+                        import hashlib
+                        sig_now[h] = hashlib.md5(raw).hexdigest()
+
+                changed = [h for h in hosts
+                           if sig_now.get(h) and sig_now.get(h) != last_sig.get(h)]
+                if changed or new_hosts:
+                    print("[%s] 同步 %s" % (t, ", ".join(changed or new_hosts)))
+                    cmd_pull()
+                    cmd_push()
+                    for h in hosts:
+                        pkg, path = find_prefs_path(h)
+                        if path:
+                            raw = read_file(h, path)
+                            if raw:
+                                import hashlib
+                                last_sig[h] = hashlib.md5(raw).hexdigest()
+                for h in hosts:
+                    online[h] = time.time()
+            else:
+                if online:
+                    gone = list(online.keys())
+                    print("\n[%s] 设备离线: %s" % (time.strftime("%H:%M:%S"), ", ".join(gone)))
+                    online.clear()
+                    last_sig.clear()
         except Exception as e:
             print("!", type(e).__name__, e)
-        time.sleep(interval)
+        if once:
+            return
+        time.sleep(max(3, interval))
 
 
 def _load_state():
@@ -407,7 +528,13 @@ def main():
                 break
         cmd_push(only, force="--force" in args)
     elif cmd == "watch":
-        cmd_watch()
+        interval = 15
+        if "--interval" in args:
+            try:
+                interval = int(args[args.index("--interval") + 1])
+            except (ValueError, IndexError):
+                pass
+        cmd_watch(interval=interval, once="--once" in args)
     else:
         print(__doc__)
         return 1
