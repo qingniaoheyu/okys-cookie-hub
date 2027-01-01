@@ -162,6 +162,47 @@ def upload_file(host, path_dir, filename, content):
 
 
 # ---------------------------------------------------------------- prefs 解析
+
+
+# ---------------------------------------------------------------------------
+# 2027-01-01 逆向发现（见 src/WEX-REVERSE-FINDINGS.md）：
+# 9978 文件管理器根是 /sdcard，POST /upload 写 /data/data/... 只会落到
+# /sdcard/data/data/... 外置镜像，不是真私有 prefs！
+# 真私有 prefs 只能走插件自己的 Java 代理（同一 9978 端口 /proxy 路由）：
+#   GET /proxy?do=pan&action=setQuarkCookie&value=...
+#   GET /proxy?do=pan&action=credentials  (读取所有 cookie)
+PROXY_ACTIONS = {
+    "quark":   "setQuarkCookie",
+    "uc":      "setUcCookie",
+    "pan115":  "setPan115Cookie",
+    "189":     "setPan189Cookie",
+    "bili":    "setBiliCookie",
+    "pan1me":  "setPan1MeCookie",
+    "baidu":   "setBaiduCookie",
+}
+
+def proxy_credentials(host, timeout=15):
+    """读设备真私有 prefs 的全部 cookie（走插件代理）。"""
+    try:
+        raw = _get("http://%s:%d/proxy?do=pan&action=credentials" % (host, PORT), timeout=timeout)
+        return json.loads(raw.decode("utf-8", "ignore"))
+    except Exception:
+        return None
+
+def proxy_set_cookie(host, pan_key, value, timeout=20):
+    """把一个网盘 cookie 写进真私有 prefs（走插件代理）。"""
+    action = PROXY_ACTIONS.get(pan_key)
+    if not action:
+        return False, "no action for %s" % pan_key
+    url = "http://%s:%d/proxy?do=pan&action=%s&%s" % (
+        host, PORT, action, urllib.parse.urlencode({"value": value}))
+    try:
+        raw = _get(url, timeout=timeout).decode("utf-8", "ignore")
+        return ("已保存" in raw or '"code":0' in raw), raw[:80]
+    except Exception as e:
+        return False, str(e)[:80]
+
+
 def parse_prefs(xml_text):
     """从 prefs XML 抽出 {网盘key: cookie}。"""
     out = {}
@@ -325,6 +366,42 @@ def cmd_push(only_pan=None, force=False):
     pan = hub_pan()
     total = 0
     for host in hosts:
+        # ---- 通道 1（权威）：插件代理 -> 真私有 shared_prefs ----
+        # 9978 /proxy 由插件 Java 代理处理，e.p0() 写真私有 prefs；
+        # 这是 App 实际读取的位置（见 src/WEX-REVERSE-FINDINGS.md）。
+        creds = proxy_credentials(host)
+        if creds is not None:
+            cur_map = {
+                "quark": creds.get("quarkCookie", ""),
+                "uc": creds.get("ucCookie", ""),
+                "pan115": creds.get("pan115Cookie", ""),
+                "189": creds.get("pan189Cookie", ""),
+                "bili": creds.get("biliCookie", ""),
+                "pan1me": creds.get("pan1MeCookie", ""),
+                "baidu": creds.get("baiduCookie", ""),
+            }
+            wrote = []
+            for k, v in pan.items():
+                if only_pan and k != only_pan:
+                    continue
+                if k not in PROXY_ACTIONS or not v:
+                    continue
+                if cur_map.get(k) == v:
+                    continue
+                ok, msg = proxy_set_cookie(host, k, v)
+                if ok:
+                    wrote.append(k)
+                    total += 1
+                else:
+                    print("[%s] proxy 写 %s 失败: %s" % (host, k, msg))
+            if wrote:
+                print("[%s] ✓ 真私有 prefs: %s" % (host, ", ".join(wrote)))
+            else:
+                print("[%s] 真私有 prefs 无需更新" % host)
+        else:
+            print("[%s] 插件代理不可用，跳过真私有 prefs" % host)
+
+        # ---- 通道 2（旧路径，外置镜像）：重建 prefs XML 上传 ----
         pkg, path = find_prefs_path(host)
         if not path:
             print("[%s] 找不到 prefs，跳过" % host)

@@ -5,8 +5,8 @@ Cookie 保活检查（独立脚本，由计划任务每小时调用一次）
 
 它做的事：
   1. 带 Cookie 访问各网盘接口，判断 Cookie 是否还有效
-  2. 结果写进 <hub_dir>\\data\\keepalive.json
-  3. 有失效的，写进 <hub_dir>\\logs\\keepalive.log 并返回非 0 退出码
+  2. 结果写进 C:\\OKYS-Hub\\data\\keepalive.json
+  3. 有失效的，写进 C:\\OKYS-Hub\\logs\\keepalive.log 并返回非 0 退出码
 
 注意：网盘 Cookie 的“续期”由网盘服务端决定，脚本能做到的是
   - 定期带着 Cookie 发请求，触发服务端的活跃度续期（多数网盘会因此延长有效期）
@@ -27,7 +27,7 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(BASE, "data")
 KA = os.path.join(DATA, "keepalive.json")
 LOG = os.path.join(BASE, "logs", "keepalive.log")
-UA = ("Mozilla/5.0 (Linux; Android 9; SMART-TV; wv) "
+UA = ("Mozilla/5.0 (Linux; Android 9; MiTV-MFTP0 Build/PQ3A.190705.001; wv) "
       "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/91.0.4472.114 Safari/537.36")
 
 # (探测地址, 方法, Referer)
@@ -43,6 +43,26 @@ KP_PROBE = {
 SESSION_COOKIE = {
     "quark": ["__puus", "__pus"],
     "uc": ["__puus", "__pus"],
+}
+# 播放时用的换票（flush）接口 —— App 的 MyPan 在播放前调它拿新 __puus。
+# PC 端复刻同样的请求做主动续期（夸克实测可用；UC 需 st 未失效时才可用）。
+FLUSH_PROBE = {
+    "quark": {
+        "url": "https://drive-pc.quark.cn/1/clouddrive/auth/pc/flush?pr=ucpro&fr=pc&sys=win32&ve=3.1.8",
+        "referer": "https://pan.quark.cn/",
+        "ua": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+               "(KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 "
+               "Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch"),
+        "keep": ["__puus"],          # 从 Set-Cookie 里只取这些字段
+    },
+    "uc": {
+        "url": "https://pc-api.uc.cn/1/clouddrive/auth/pc/flush?pr=UCBrowser&fr=pc&uc_param_str=",
+        "referer": "https://drive.uc.cn/",
+        "ua": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+               "(KHTML, like Gecko) uc-cloud-drive/1.8.5 Chrome/100.0.4896.160 "
+               "Electron/18.3.5.16-b62cf9c50d Safari/537.36 Channel/ucpan_other_ch"),
+        "keep": ["__puus"],
+    },
 }
 DEAD = {401, 403}
 
@@ -113,6 +133,40 @@ def _apply_setcookie(cookie, fresh):
                 order.append(k)
             parts[k] = v
     return "; ".join("%s=%s" % (k, parts[k]) for k in order)
+
+
+def flush_renew(pan, cookie):
+    """走 App 同款 flush 换票接口做主动续期，返回 (ok, note, newcookie|None)。
+
+    App（MyPan）在播放前调 auth/pc/flush，从 Set-Cookie 拿新 __puus 并写回。
+    这里在 PC 上做同样的事：成功 → 合并新 __puus 返回；401 → 明确失效。
+    """
+    cfg = FLUSH_PROBE.get(pan)
+    if not cfg:
+        return None, "", None
+    req = urllib.request.Request(cfg["url"])
+    req.add_header("Cookie", cookie)
+    req.add_header("User-Agent", cfg["ua"])
+    req.add_header("Referer", cfg["referer"])
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            fresh = _setcookie_from(r.headers)
+            keep = cfg.get("keep") or []
+            picked = {k: v for k, v in fresh.items() if k in keep and v}
+            if picked:
+                return True, "flush 续期成功", _apply_setcookie(cookie, picked)
+            return True, "flush 200（无新字段）", None
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read(200).decode("utf-8", "ignore")
+        except Exception:
+            pass
+        if e.code in DEAD:
+            return False, "flush HTTP %d %s（会话已失效，需重新扫码）" % (e.code, body[:60]), None
+        return None, "flush HTTP %d" % e.code, None
+    except Exception as e:
+        return None, "flush %s" % type(e).__name__, None
 
 
 def load(name, default):
@@ -193,6 +247,14 @@ def probe(pan, cookie):
         if code2 and not dead2:
             merged = _apply_setcookie(cookie, fresh2) if fresh2 else None
             return True, "HTTP %d（会话已续期）" % code2, merged
+
+    # ②′ App 同款 flush 换票接口：MyPan 播放前就是这么续 __puus 的。
+    #     flush 200 → 会话仍活着（仅直连业务接口不可用）；flush 401 → 彻底失效。
+    f_ok, f_note, f_new = flush_renew(pan, cookie)
+    if f_ok is True:
+        return True, "HTTP %d 但 flush 正常（%s）" % (code, f_note), f_new
+    if f_ok is False:
+        return False, "HTTP %d；%s" % (code, f_note), None
 
     # ③ 走到这里只说明「PC 直连 API 没通过」，并不等于登录失效。
     #    UC / 夸克的业务接口需要 st/stoken（不在 Cookie 里），

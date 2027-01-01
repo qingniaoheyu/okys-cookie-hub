@@ -19,8 +19,8 @@ import subprocess
 import sys
 import time
 
-ADB = r"adb"
-HUB_DATA = r"OKYS_HUB_DIR\data"
+ADB = r"C:\Users\Administrator\AppData\Local\Microsoft\WinGet\Packages\Google.PlatformTools_Microsoft.Winget.Source_8wekyb3d8bbwe\platform-tools\adb.exe"
+HUB_DATA = r"C:\OKYS-Hub\data"
 TV_DIR = "/sdcard/TV"
 
 # 网盘 key → 设备上的 txt 文件名
